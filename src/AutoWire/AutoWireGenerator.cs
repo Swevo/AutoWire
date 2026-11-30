@@ -13,26 +13,26 @@ namespace AutoWire;
 public sealed class AutoWireGenerator : IIncrementalGenerator
 {
     // ── Attribute FQNs ─────────────────────────────────────────────────────────
-    private const string ScopedFqn            = "AutoWire.ScopedAttribute";
-    private const string SingletonFqn         = "AutoWire.SingletonAttribute";
-    private const string TransientFqn         = "AutoWire.TransientAttribute";
-    private const string TryScopedFqn         = "AutoWire.TryScopedAttribute";
-    private const string TrySingletonFqn      = "AutoWire.TrySingletonAttribute";
-    private const string TryTransientFqn      = "AutoWire.TryTransientAttribute";
-    private const string DecorateScopedFqn    = "AutoWire.DecorateScopedAttribute";
+    private const string ScopedFqn = "AutoWire.ScopedAttribute";
+    private const string SingletonFqn = "AutoWire.SingletonAttribute";
+    private const string TransientFqn = "AutoWire.TransientAttribute";
+    private const string TryScopedFqn = "AutoWire.TryScopedAttribute";
+    private const string TrySingletonFqn = "AutoWire.TrySingletonAttribute";
+    private const string TryTransientFqn = "AutoWire.TryTransientAttribute";
+    private const string DecorateScopedFqn = "AutoWire.DecorateScopedAttribute";
     private const string DecorateSingletonFqn = "AutoWire.DecorateSingletonAttribute";
     private const string DecorateTransientFqn = "AutoWire.DecorateTransientAttribute";
-    private const string HostedServiceFqn     = "AutoWire.HostedServiceAttribute";
-    private const string OptionsFqn           = "AutoWire.AutoWireOptionsAttribute";
-    private const string AutoWireScanFqn      = "AutoWire.AutoWireScanAttribute";
-    private const string AutoWireExcludeFqn   = "AutoWire.AutoWireExcludeAttribute";
-    private const string FactoryFqn           = "AutoWire.FactoryAttribute";
-    private const string OptionsBindingFqn    = "AutoWire.OptionsAttribute";
-    private const string HttpClientFqn        = "AutoWire.HttpClientAttribute";
-    private const string ValidateFqn          = "AutoWire.ValidateAttribute";
-    private const string InterceptorFqn       = "AutoWire.InterceptorAttribute";
-    private const string ScanAssemblyFqn      = "AutoWire.ScanAssemblyAttribute";
-    private const string EndpointFqn          = "AutoWire.EndpointAttribute";
+    private const string HostedServiceFqn = "AutoWire.HostedServiceAttribute";
+    private const string OptionsFqn = "AutoWire.AutoWireOptionsAttribute";
+    private const string AutoWireScanFqn = "AutoWire.AutoWireScanAttribute";
+    private const string AutoWireExcludeFqn = "AutoWire.AutoWireExcludeAttribute";
+    private const string FactoryFqn = "AutoWire.FactoryAttribute";
+    private const string OptionsBindingFqn = "AutoWire.OptionsAttribute";
+    private const string HttpClientFqn = "AutoWire.HttpClientAttribute";
+    private const string ValidateFqn = "AutoWire.ValidateAttribute";
+    private const string InterceptorFqn = "AutoWire.InterceptorAttribute";
+    private const string ScanAssemblyFqn = "AutoWire.ScanAssemblyAttribute";
+    private const string EndpointFqn = "AutoWire.EndpointAttribute";
 
     private const string DefaultMethodName = "AddAutoWireServices";
 
@@ -897,24 +897,24 @@ public sealed class AutoWireGenerator : IIncrementalGenerator
         });
 
         // ── Registration pipelines ─────────────────────────────────────────────
-        var scoped       = CollectRegistrations(context, ScopedFqn,       "Scoped",    DuplicateStrategy.Add);
-        var singleton    = CollectRegistrations(context, SingletonFqn,    "Singleton", DuplicateStrategy.Add);
-        var transient    = CollectRegistrations(context, TransientFqn,    "Transient", DuplicateStrategy.Add);
-        var tryScoped    = CollectRegistrations(context, TryScopedFqn,    "Scoped",    DuplicateStrategy.Skip);
+        var scoped = CollectRegistrations(context, ScopedFqn, "Scoped", DuplicateStrategy.Add);
+        var singleton = CollectRegistrations(context, SingletonFqn, "Singleton", DuplicateStrategy.Add);
+        var transient = CollectRegistrations(context, TransientFqn, "Transient", DuplicateStrategy.Add);
+        var tryScoped = CollectRegistrations(context, TryScopedFqn, "Scoped", DuplicateStrategy.Skip);
         var trySingleton = CollectRegistrations(context, TrySingletonFqn, "Singleton", DuplicateStrategy.Skip);
         var tryTransient = CollectRegistrations(context, TryTransientFqn, "Transient", DuplicateStrategy.Skip);
 
         // ── AW001: abstract class diagnostics ─────────────────────────────────
-        RegisterAbstractDiagnostics(context, ScopedFqn,          "Scoped");
-        RegisterAbstractDiagnostics(context, SingletonFqn,       "Singleton");
-        RegisterAbstractDiagnostics(context, TransientFqn,       "Transient");
-        RegisterAbstractDiagnostics(context, TryScopedFqn,       "TryScoped");
-        RegisterAbstractDiagnostics(context, TrySingletonFqn,    "TrySingleton");
-        RegisterAbstractDiagnostics(context, TryTransientFqn,    "TryTransient");
-        RegisterAbstractDiagnostics(context, DecorateScopedFqn,    "DecorateScoped");
+        RegisterAbstractDiagnostics(context, ScopedFqn, "Scoped");
+        RegisterAbstractDiagnostics(context, SingletonFqn, "Singleton");
+        RegisterAbstractDiagnostics(context, TransientFqn, "Transient");
+        RegisterAbstractDiagnostics(context, TryScopedFqn, "TryScoped");
+        RegisterAbstractDiagnostics(context, TrySingletonFqn, "TrySingleton");
+        RegisterAbstractDiagnostics(context, TryTransientFqn, "TryTransient");
+        RegisterAbstractDiagnostics(context, DecorateScopedFqn, "DecorateScoped");
         RegisterAbstractDiagnostics(context, DecorateSingletonFqn, "DecorateSingleton");
         RegisterAbstractDiagnostics(context, DecorateTransientFqn, "DecorateTransient");
-        RegisterAbstractDiagnostics(context, HostedServiceFqn,     "HostedService");
+        RegisterAbstractDiagnostics(context, HostedServiceFqn, "HostedService");
 
         // ── AW003: service type not implemented ───────────────────────────────
         RegisterServiceTypeMismatchDiagnostics(context, ScopedFqn);
@@ -935,7 +935,7 @@ public sealed class AutoWireGenerator : IIncrementalGenerator
         var hostedServices = CollectHostedServices(context);
 
         // ── Decorator pipelines ────────────────────────────────────────────────
-        var decoScoped    = CollectDecorators(context, DecorateScopedFqn,    "Scoped");
+        var decoScoped = CollectDecorators(context, DecorateScopedFqn, "Scoped");
         var decoSingleton = CollectDecorators(context, DecorateSingletonFqn, "Singleton");
         var decoTransient = CollectDecorators(context, DecorateTransientFqn, "Transient");
 
@@ -1041,7 +1041,7 @@ public sealed class AutoWireGenerator : IIncrementalGenerator
             var (combined, hasConfig) = wrapped;
             var (((((((((((((((((s, si), t), ts), tsi), tt), ds), dsi), dt), hs), sr), rsr), f), opts), hc), val), intc), name) = combined;
             var registrations = s.AddRange(si).AddRange(t).AddRange(ts).AddRange(tsi).AddRange(tt).AddRange(sr).AddRange(rsr);
-            var decorators    = ds.AddRange(dsi).AddRange(dt);
+            var decorators = ds.AddRange(dsi).AddRange(dt);
             if (registrations.IsEmpty && decorators.IsEmpty && hs.IsEmpty && f.IsEmpty && opts.IsEmpty && hc.IsEmpty && val.IsEmpty && intc.IsEmpty) return;
 
             ReportDuplicateServiceDiagnostics(ctx, registrations);
@@ -3718,17 +3718,17 @@ public sealed class AutoWireGenerator : IIncrementalGenerator
                 return "\"" + s.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
 
             case TypedConstantKind.Enum when tc.Type is INamedTypeSymbol enumType:
-            {
-                var enumFqn = ToFullyQualified(enumType);
-                // Find the enum member whose constant value matches
-                foreach (var member in enumType.GetMembers().OfType<IFieldSymbol>())
                 {
-                    if (member.IsConst && member.HasConstantValue && Equals(member.ConstantValue, tc.Value))
-                        return $"{enumFqn}.{member.Name}";
+                    var enumFqn = ToFullyQualified(enumType);
+                    // Find the enum member whose constant value matches
+                    foreach (var member in enumType.GetMembers().OfType<IFieldSymbol>())
+                    {
+                        if (member.IsConst && member.HasConstantValue && Equals(member.ConstantValue, tc.Value))
+                            return $"{enumFqn}.{member.Name}";
+                    }
+                    // Fallback: cast the underlying integer
+                    return $"({enumFqn}){tc.Value}";
                 }
-                // Fallback: cast the underlying integer
-                return $"({enumFqn}){tc.Value}";
-            }
 
             default:
                 // Integral / bool primitives — emit as-is
@@ -4237,10 +4237,10 @@ public sealed class AutoWireGenerator : IIncrementalGenerator
     {
         decorators = ExpandOpenGenericDecorators(decorators, registrations);
         var all = registrations;
-        var scopedCount     = all.Count(static r => r.Lifetime == "Scoped");
-        var singletonCount  = all.Count(static r => r.Lifetime == "Singleton");
-        var transientCount  = all.Count(static r => r.Lifetime == "Transient");
-        var moduleCount     = all.Count(static r => r.Module is not null);
+        var scopedCount = all.Count(static r => r.Lifetime == "Scoped");
+        var singletonCount = all.Count(static r => r.Lifetime == "Singleton");
+        var transientCount = all.Count(static r => r.Lifetime == "Transient");
+        var moduleCount = all.Count(static r => r.Module is not null);
 
         var sb = new StringBuilder();
         sb.AppendLine("// <auto-generated by AutoWire/>");
@@ -4398,7 +4398,7 @@ public sealed class AutoWireGenerator : IIncrementalGenerator
         ref int idx)
     {
         var serviceType = chain[0].ServiceType;
-        var lifetime    = chain[0].Lifetime;
+        var lifetime = chain[0].Lifetime;
 
         sb.AppendLine($"        // [Decorate{lifetime}] chain for {serviceType} ({chain.Count} decorator(s), innermost first by Order)");
 

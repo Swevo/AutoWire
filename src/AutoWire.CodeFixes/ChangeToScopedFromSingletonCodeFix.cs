@@ -83,9 +83,9 @@ public sealed class ChangeToScopedFromSingletonCodeFix : CodeFixProvider
 
         return simple switch
         {
-            "Singleton"    => (true, false),
+            "Singleton" => (true, false),
             "TrySingleton" => (true, true),
-            _              => (false, false)
+            _ => (false, false)
         };
     }
 }

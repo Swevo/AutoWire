@@ -80,9 +80,9 @@ public sealed class ChangeToScopedCodeFix : CodeFixProvider
 
         return simple switch
         {
-            "Transient"    => (true, false),
+            "Transient" => (true, false),
             "TryTransient" => (true, true),
-            _              => (false, false)
+            _ => (false, false)
         };
     }
 }
