@@ -1379,6 +1379,130 @@ public class DiagnosticTests
         Assert.DoesNotContain(sources, s => s.HintName.Contains("AutoWireEndpoints"));
     }
 
+    // ── Severity configuration (.editorconfig / .globalconfig) ───────────────
+
+    private const string MissingRegistrationSource = """
+        public interface IPaymentGateway { }
+        [AutoWire.Scoped]
+        public class OrderService
+        {
+            public OrderService(IPaymentGateway gateway) { }
+        }
+        """;
+
+    [Theory]
+    [InlineData("none")]
+    [InlineData("silent")]
+    public void AW013_EditorConfigSeverityNoneOrSilent_SuppressesDiagnostic(string severity)
+    {
+        var diagnostics = RunGeneratorWithConfig(
+            MissingRegistrationSource,
+            editorConfig: $"[*.cs]\ndotnet_diagnostic.AW013.severity = {severity}");
+
+        Assert.DoesNotContain(diagnostics, d => d.Id == "AW013" && d.Severity != DiagnosticSeverity.Hidden);
+    }
+
+    [Fact]
+    public void AW013_EditorConfigSeveritySuggestion_DowngradesToInfo()
+    {
+        var diagnostics = RunGeneratorWithConfig(
+            MissingRegistrationSource,
+            editorConfig: "[*.cs]\ndotnet_diagnostic.AW013.severity = suggestion");
+
+        var aw013 = Assert.Single(diagnostics, d => d.Id == "AW013");
+        Assert.Equal(DiagnosticSeverity.Info, aw013.Severity);
+    }
+
+    [Fact]
+    public void AW013_GlobalConfigSeverityNone_SuppressesDiagnostic()
+    {
+        var diagnostics = RunGeneratorWithConfig(
+            MissingRegistrationSource,
+            globalConfig: "is_global = true\ndotnet_diagnostic.AW013.severity = none");
+
+        Assert.DoesNotContain(diagnostics, d => d.Id == "AW013");
+    }
+
+    // AW007 and AW013 come from DiagnosticInfo; AW002 comes from RegistrationInfo.GetLocation().
+    [Theory]
+    [InlineData("AW007", "[AutoWire.Scoped] public class Standalone { }")]
+    [InlineData("AW013", "public interface IDep { } [AutoWire.Scoped] public class Consumer { public Consumer(IDep d) { } }")]
+    [InlineData("AW002", "public interface ISvc { } [AutoWire.Scoped(typeof(ISvc))] public class Svc : ISvc { } [AutoWire.Scoped(typeof(ISvc))] public class Svc2 : ISvc { }")]
+    public void Diagnostics_AreReportedInSourceAndHonourEditorConfigSeverity(string id, string source)
+    {
+        var defaults = RunGeneratorWithConfig(source);
+        var original = Assert.Single(defaults, d => d.Id == id);
+        Assert.True(original.Location.IsInSource, $"{id} must be reported against a syntax tree so .editorconfig applies.");
+
+        var escalated = RunGeneratorWithConfig(source, editorConfig: $"[*.cs]\ndotnet_diagnostic.{id}.severity = error");
+        Assert.Equal(DiagnosticSeverity.Error, Assert.Single(escalated, d => d.Id == id).Severity);
+
+        var suppressed = RunGeneratorWithConfig(source, editorConfig: $"[*.cs]\ndotnet_diagnostic.{id}.severity = none");
+        Assert.DoesNotContain(suppressed, d => d.Id == id);
+    }
+
+    [Fact]
+    public void AllReportedDiagnostics_HaveSourceLocations()
+    {
+        var source = """
+            public interface IDep { }
+            public interface ISvc { }
+            [AutoWire.Scoped] public class Standalone { }
+            [AutoWire.Scoped] public class Consumer { public Consumer(IDep d) { } }
+            [AutoWire.Transient(typeof(ISvc))] public class Disposable : ISvc, System.IDisposable { public void Dispose() { } }
+            [AutoWire.Scoped(typeof(ISvc))] public class Svc : ISvc { }
+            [AutoWire.Scoped(typeof(ISvc))] public class Svc2 : ISvc { }
+            """;
+
+        var diagnostics = RunGenerator(source).Where(d => d.Id.StartsWith("AW", StringComparison.Ordinal)).ToList();
+
+        Assert.NotEmpty(diagnostics);
+        Assert.All(diagnostics, d => Assert.True(d.Location.IsInSource, $"{d.Id} has a non-source location"));
+    }
+
+    private static IReadOnlyList<Diagnostic> RunGeneratorWithConfig(string source, string? editorConfig = null, string? globalConfig = null)
+    {
+        var root = OperatingSystem.IsWindows() ? @"C:\src" : "/src";
+        var configs = new List<AnalyzerConfig>();
+        if (editorConfig is not null)
+            configs.Add(AnalyzerConfig.Parse(editorConfig, Path.Combine(root, ".editorconfig")));
+        if (globalConfig is not null)
+            configs.Add(AnalyzerConfig.Parse(globalConfig, Path.Combine(root, ".globalconfig")));
+
+        var references = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES"))
+            ?.Split(Path.PathSeparator)
+            .Select(path => (MetadataReference)MetadataReference.CreateFromFile(path))
+            .ToList()
+            ?? new List<MetadataReference>();
+
+        var options = new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)
+            .WithSyntaxTreeOptionsProvider(new AnalyzerConfigSyntaxTreeOptionsProvider(AnalyzerConfigSet.Create(configs)));
+
+        var compilation = CSharpCompilation.Create(
+            "SeverityTestAssembly",
+            [CSharpSyntaxTree.ParseText(source, path: Path.Combine(root, "Services.cs"))],
+            references,
+            options);
+
+        return CSharpGeneratorDriver
+            .Create(new AutoWire.AutoWireGenerator())
+            .RunGenerators(compilation)
+            .GetRunResult()
+            .Diagnostics;
+    }
+
+    /// <summary>Mirrors how the compiler applies .editorconfig (per tree) and .globalconfig (global) severities.</summary>
+    private sealed class AnalyzerConfigSyntaxTreeOptionsProvider(AnalyzerConfigSet configSet) : SyntaxTreeOptionsProvider
+    {
+        public override GeneratedKind IsGenerated(SyntaxTree tree, CancellationToken cancellationToken) => GeneratedKind.Unknown;
+
+        public override bool TryGetDiagnosticValue(SyntaxTree tree, string diagnosticId, CancellationToken cancellationToken, out ReportDiagnostic severity) =>
+            configSet.GetOptionsForSourcePath(tree.FilePath).TreeOptions.TryGetValue(diagnosticId, out severity);
+
+        public override bool TryGetGlobalDiagnosticValue(string diagnosticId, CancellationToken cancellationToken, out ReportDiagnostic severity) =>
+            configSet.GlobalConfigOptions.TreeOptions.TryGetValue(diagnosticId, out severity);
+    }
+
     private static MetadataReference CreateEndpointRoutingStub() => CreateReferencedAssembly(
         "RoutingStubAssembly",
         """

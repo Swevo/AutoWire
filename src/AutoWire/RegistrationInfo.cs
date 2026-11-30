@@ -34,6 +34,8 @@ internal sealed class RegistrationInfo
     /// <see cref="Lifetime"/> when the key is absent or unrecognized.
     /// </summary>
     public string? ConfigKey { get; }
+    /// <summary>Kept so diagnostics get a real source location that honours .editorconfig severity (compared by reference).</summary>
+    public SyntaxTree? SourceTree { get; }
     public string SourceFilePath { get; }
     public TextSpan SourceSpan { get; }
     public LinePositionSpan SourceLineSpan { get; }
@@ -69,6 +71,7 @@ internal sealed class RegistrationInfo
         Module = module;
         ConfigKey = configKey;
 
+        SourceTree = sourceLocation?.SourceTree;
         var mapped = sourceLocation?.GetLineSpan();
         SourceFilePath = mapped?.Path ?? string.Empty;
         SourceSpan = sourceLocation?.SourceSpan ?? default;
@@ -91,6 +94,7 @@ internal sealed class RegistrationInfo
         IncludeLazy == other.IncludeLazy &&
         Module == other.Module &&
         ConfigKey == other.ConfigKey &&
+        ReferenceEquals(SourceTree, other.SourceTree) &&
         SourceFilePath == other.SourceFilePath &&
         SourceSpan.Equals(other.SourceSpan) &&
         HasSourceLocation == other.HasSourceLocation;
@@ -123,7 +127,9 @@ internal sealed class RegistrationInfo
     public Location GetLocation() =>
         !HasSourceLocation
             ? Location.None
-            : Location.Create(SourceFilePath, SourceSpan, SourceLineSpan);
+            : SourceTree is not null
+                ? Location.Create(SourceTree, SourceSpan)
+                : Location.Create(SourceFilePath, SourceSpan, SourceLineSpan);
 
     private static bool SequenceEqual(ImmutableArray<string> a, ImmutableArray<string> b)
     {

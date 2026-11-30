@@ -370,6 +370,17 @@ AutoWire ships **twenty-six built-in diagnostics** that surface problems **as sq
 | AW026 | ℹ Info | Scrutor `services.Scan(...)` usage can be migrated to AutoWire attributes / `[AutoWireScan]` |
 | AW027 | ⚠ Warning | An open-generic `[Decorate*]` matched no closed registered service, so it has no effect |
 
+### Configuring severity
+
+Every AWxxx diagnostic can be re-configured like any other Roslyn diagnostic, in `.editorconfig`:
+
+```ini
+[*.cs]
+dotnet_diagnostic.AW013.severity = none        # or silent / suggestion / warning / error
+```
+
+or project-wide in a `.globalconfig` (`is_global = true`), or with `<NoWarn>AW013</NoWarn>`. (Before 1.27.1, `.editorconfig` severities were ignored for AutoWire diagnostics.)
+
 ### AW001 example
 
 ```csharp
