@@ -103,6 +103,9 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     needs: [ pack, sdk8-consumer, native-aot ]
+    permissions:
+      contents: read
+      id-token: write # NuGet Trusted Publishing (OIDC): short-lived key per run, nothing to expire.
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -111,16 +114,24 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 10.0.x
+      - name: NuGet login (Trusted Publishing)
+        id: nuget-login
+        if: startsWith(github.ref, 'refs/tags/v')
+        continue-on-error: true # Falls back to the NUGET_API_KEY secret if no trusted publishing policy exists.
+        uses: NuGet/login@v1
+        with:
+          user: Swevo
       - name: Publish to NuGet.org
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
-          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+          NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY || secrets.NUGET_API_KEY }}
         # A tag build exists to publish, so a missing or rejected key must fail loudly rather than pass silently.
         # --skip-duplicate makes the job safe to re-run after a partial publish (e.g. once an expired key is rotated).
         run: |
-          if [ -z "$NUGET_API_KEY" ]; then echo "::error::NUGET_API_KEY secret is not set; nothing was published."; exit 1; fi
+          if [ -z "$NUGET_API_KEY" ]; then echo "::error::No NuGet key: add a Trusted Publishing policy on nuget.org (owner Swevo, repository Swevo/AutoWire, workflow build.yml) or set the NUGET_API_KEY secret. Nothing was published."; exit 1; fi
           for pkg in nupkgs/*.nupkg; do
             if ! dotnet nuget push "$pkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate; then
-              echo "::error::Pushing $(basename "$pkg") failed. A 403 means the NUGET_API_KEY secret has expired or lacks push rights for this package ID: create a new key at https://www.nuget.org/account/apikeys with 'Push new packages and package versions' and glob pattern 'AutoWire*' (AutoWire.Templates is a new package ID), update the repository secret, then re-run this job."
+              echo "::error::Pushing $(basename "$pkg") failed. A 403 means the key was rejected: check the NuGet login step, and that a Trusted Publishing policy exists at https://www.nuget.org/account/trustedpublishing for owner Swevo, repository Swevo/AutoWire and workflow build.yml. If falling back to the NUGET_API_KEY secret, it has expired or lacks push rights: create a key with 'Push new packages and package versions' and glob 'AutoWire*', update the secret, then re-run this job."
               exit 1
             fi
           done
