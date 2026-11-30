@@ -17,12 +17,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The generated `AddAutoWireServices()`, `MapAutoWireEndpoints()`, `OverrideService()` test helpers and `AutoWireDependencyGraph` are now `internal`, removing CS0121 ambiguous-call errors and CS0436 type conflicts. A custom `[assembly: AutoWireOptions(MethodName = "...")]` name stays `public`, so a library can still expose its registrations.
   - `IAutoWireInterceptor` / `IAutoWireInvocation` stay public but are only generated when no referenced assembly already provides them, so every AutoWire project in a chain shares one definition instead of getting CS0436.
   - Generated multi-type attribute constructors no longer need `using System.Linq`, fixing CS1061 in projects with implicit usings disabled.
+- **`[Interceptor]` proxies now compile and wrap the real service.** The generated proxy was nested inside the extension class (CS9054 for `file` types), implemented an invocation type that did not match `IAutoWireInvocation` (`ReturnValue`/`Proceed` were missing), never received the inner service, so `Proceed()` could not call it, and failed to compile for interfaces with properties, events, generic, ref/out or inherited members. The proxy now replaces the latest registration of the target interface (AutoWire attribute or manual registration, keeping its lifetime) and wraps it: `invocation.Proceed()` calls the inner service with the (possibly modified) `Arguments` and stores the result in `ReturnValue`. Sync, `void`, `Task`/`ValueTask`, `Task<T>`/`ValueTask<T>` and generic methods are intercepted; properties, indexers, events and ref-style members are forwarded; several interceptors on one interface chain; and interface changes now regenerate the proxy incrementally.
 
 ### Changed
 - *Behaviour change:* code outside a project can no longer call that project's default-named `AddAutoWireServices()`. Use `[ScanAssembly]`, give the project a custom `MethodName` (generated as `public`), or use `InternalsVisibleTo`.
 
 ### CI
 - The NuGet publish job now fails with an actionable error when `NUGET_API_KEY` is missing or rejected (previously a missing key passed with only a warning) and pushes each package separately with `--skip-duplicate`, so it can be safely re-run.
+- Publishing uses **NuGet Trusted Publishing** (OIDC via `NuGet/login`, `id-token: write`), so no long-lived key can expire; it falls back to the `NUGET_API_KEY` secret when no trusted publishing policy is configured.
 
 ## [1.27.0] — 2026-11-23
 

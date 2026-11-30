@@ -688,6 +688,266 @@ public class DiagnosticTests
         Assert.Contains("Increment()", code);
     }
 
+    [Fact]
+    public void Interceptor_Proxy_CompilesAndWrapsInnerServiceForEveryMemberKind()
+    {
+        var log = CompileAndRun("InterceptorRuntime", """
+            using System;
+            using System.Collections.Generic;
+            using System.Threading.Tasks;
+            using AutoWire;
+            using Microsoft.Extensions.DependencyInjection;
+
+            public interface IBaseService { string Describe(); }
+
+            public interface ICalculator : IBaseService
+            {
+                int Add(int a, int b);
+                void Record(string entry);
+                Task SaveAsync();
+                Task<string> EchoAsync(string value);
+                ValueTask<int> CountAsync();
+                ValueTask FlushAsync();
+                T Identity<T>(T value) where T : notnull;
+                T? FindOrDefault<T>(string key) where T : class;
+                T? Missing<T>();
+                string? Name { get; set; }
+                string this[int index] { get; }
+                bool TryParse(string text, out int value);
+                event EventHandler? Changed;
+            }
+
+            [Scoped(typeof(ICalculator))]
+            public class Calculator : ICalculator
+            {
+                public List<string> Calls { get; } = new();
+                public int Add(int a, int b) { Calls.Add("Add"); return a + b; }
+                public void Record(string entry) => Calls.Add("Record:" + entry);
+                public Task SaveAsync() { Calls.Add("Save"); return Task.CompletedTask; }
+                public Task<string> EchoAsync(string value) { Calls.Add("Echo"); return Task.FromResult(value); }
+                public ValueTask<int> CountAsync() { Calls.Add("Count"); return new ValueTask<int>(5); }
+                public ValueTask FlushAsync() { Calls.Add("Flush"); return default; }
+                public T Identity<T>(T value) where T : notnull { Calls.Add("Identity"); return value; }
+                public T? FindOrDefault<T>(string key) where T : class { Calls.Add("Find"); return null; }
+                public T? Missing<T>() { Calls.Add("Missing"); return default; }
+                public string Describe() { Calls.Add("Describe"); return "calc"; }
+                public string? Name { get; set; }
+                public string this[int index] => "item" + index;
+                public bool TryParse(string text, out int value) => int.TryParse(text, out value);
+                public event EventHandler? Changed;
+                public void RaiseChanged() => Changed?.Invoke(this, EventArgs.Empty);
+            }
+
+            [Interceptor(typeof(ICalculator))]
+            public class RecordingInterceptor : IAutoWireInterceptor
+            {
+                public List<string> Events { get; } = new();
+
+                public void Intercept(IAutoWireInvocation invocation)
+                {
+                    Events.Add("before:" + invocation.MethodName);
+                    if (invocation.MethodName == "Add")
+                        invocation.Arguments[1] = (int)invocation.Arguments[1]! * 10;
+
+                    invocation.Proceed();
+
+                    if (invocation.ReturnValue is Task<string> echo)
+                        invocation.ReturnValue = UpperAsync(echo);
+                    Events.Add("after:" + invocation.MethodName + "=" + invocation.ReturnValue switch
+                    {
+                        null => "null",
+                        Task => "task",
+                        ValueTask or ValueTask<int> => "valuetask",
+                        var value => value.ToString(),
+                    });
+                }
+
+                private static async Task<string> UpperAsync(Task<string> inner) => (await inner).ToUpperInvariant();
+            }
+
+            public static class Entry
+            {
+                public static string Run()
+                {
+                    var services = new ServiceCollection();
+                    services.AddAutoWireServices();
+                    using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
+                    using var scope = provider.CreateScope();
+                    var calc = scope.ServiceProvider.GetRequiredService<ICalculator>();
+                    var inner = scope.ServiceProvider.GetRequiredService<Calculator>();
+                    var interceptor = scope.ServiceProvider.GetRequiredService<RecordingInterceptor>();
+                    var changed = false;
+                    calc.Changed += (_, _) => changed = true;
+                    inner.RaiseChanged();
+                    calc.Name = "n";
+
+                    var results = new List<string>
+                    {
+                        "proxy=" + (calc is not Calculator),
+                        "Add=" + calc.Add(2, 3),
+                    };
+                    calc.Record("x");
+                    calc.SaveAsync().GetAwaiter().GetResult();
+                    results.Add("Echo=" + calc.EchoAsync("hi").GetAwaiter().GetResult());
+                    results.Add("Count=" + calc.CountAsync().AsTask().GetAwaiter().GetResult());
+                    calc.FlushAsync().AsTask().GetAwaiter().GetResult();
+                    results.Add("Identity=" + calc.Identity(42) + "," + calc.Identity("s"));
+                    results.Add("Find=" + (calc.FindOrDefault<string>("k") ?? "null"));
+                    results.Add("Missing=" + calc.Missing<int>());
+                    results.Add("Describe=" + calc.Describe());
+                    results.Add("Name=" + inner.Name + "," + calc.Name);
+                    results.Add("Index=" + calc[3]);
+                    results.Add("TryParse=" + calc.TryParse("7", out var parsed) + parsed);
+                    results.Add("Changed=" + changed);
+                    results.Add("Inner=" + string.Join("|", inner.Calls));
+                    results.Add("Events=" + string.Join("|", interceptor.Events));
+                    return string.Join(";", results);
+                }
+            }
+            """);
+
+        Assert.Equal(string.Join(";",
+            "proxy=True",
+            "Add=32",
+            "Echo=HI",
+            "Count=5",
+            "Identity=42,s",
+            "Find=null",
+            "Missing=0",
+            "Describe=calc",
+            "Name=n,n",
+            "Index=item3",
+            "TryParse=True7",
+            "Changed=True",
+            "Inner=Add|Record:x|Save|Echo|Count|Flush|Identity|Identity|Find|Missing|Describe",
+            "Events=" + string.Join("|",
+                "before:Add", "after:Add=32",
+                "before:Record", "after:Record=null",
+                "before:SaveAsync", "after:SaveAsync=task",
+                "before:EchoAsync", "after:EchoAsync=task",
+                "before:CountAsync", "after:CountAsync=valuetask",
+                "before:FlushAsync", "after:FlushAsync=valuetask",
+                "before:Identity", "after:Identity=42",
+                "before:Identity", "after:Identity=s",
+                "before:FindOrDefault", "after:FindOrDefault=null",
+                "before:Missing", "after:Missing=0",
+                "before:Describe", "after:Describe=calc")), log);
+    }
+
+    [Fact]
+    public void Interceptor_ShortCircuits_ChainsAndWrapsManualRegistrations()
+    {
+        var log = CompileAndRun("InterceptorChain", """
+            using System;
+            using System.Collections.Generic;
+            using System.Threading.Tasks;
+            using AutoWire;
+            using Microsoft.Extensions.DependencyInjection;
+
+            public interface IPricing
+            {
+                decimal GetPrice(string sku);
+                Task<int> GetStockAsync(string sku);
+                Task NotifyAsync();
+            }
+
+            public sealed class Pricing : IPricing
+            {
+                public decimal GetPrice(string sku) => 10m;
+                public Task<int> GetStockAsync(string sku) => Task.FromResult(3);
+                public Task NotifyAsync() => throw new InvalidOperationException("inner should be short-circuited");
+            }
+
+            public interface IOrphan { string Ping(); string Cached(); }
+
+            public static class Trace { public static List<string> Events { get; } = new(); }
+
+            [Interceptor(typeof(IPricing), Lifetime = "Singleton")]
+            public class A_Inner : IAutoWireInterceptor
+            {
+                public void Intercept(IAutoWireInvocation invocation)
+                {
+                    Trace.Events.Add("A>" + invocation.MethodName);
+                    if (invocation.MethodName == "GetStockAsync") { invocation.ReturnValue = 7; return; }
+                    if (invocation.MethodName == "NotifyAsync") return;
+                    invocation.Proceed();
+                    Trace.Events.Add("A<" + invocation.MethodName);
+                }
+            }
+
+            [Interceptor(typeof(IPricing), Lifetime = "Singleton")]
+            [Interceptor(typeof(IOrphan), Lifetime = "Singleton")]
+            public class B_Outer : IAutoWireInterceptor
+            {
+                public void Intercept(IAutoWireInvocation invocation)
+                {
+                    Trace.Events.Add("B>" + invocation.MethodName);
+                    if (invocation.MethodName == "Cached") { invocation.ReturnValue = "cached"; return; }
+                    invocation.Proceed();
+                    if (invocation.MethodName == "GetPrice") invocation.ReturnValue = (decimal)invocation.ReturnValue! * 2;
+                    Trace.Events.Add("B<" + invocation.MethodName);
+                }
+            }
+
+            public static class Entry
+            {
+                public static string Run()
+                {
+                    var services = new ServiceCollection();
+                    services.AddSingleton<IPricing>(_ => new Pricing());
+                    services.AddAutoWireServices();
+                    using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true });
+                    var pricing = provider.GetRequiredService<IPricing>();
+                    var orphan = provider.GetRequiredService<IOrphan>();
+
+                    var results = new List<string>
+                    {
+                        "Price=" + pricing.GetPrice("x"),
+                        "Stock=" + pricing.GetStockAsync("x").GetAwaiter().GetResult(),
+                    };
+                    pricing.NotifyAsync().GetAwaiter().GetResult();
+                    results.Add("Cached=" + orphan.Cached());
+                    try { orphan.Ping(); results.Add("Ping=no exception"); }
+                    catch (InvalidOperationException ex) { results.Add("Ping=" + ex.Message.Contains("No inner implementation of IOrphan")); }
+                    results.Add("Events=" + string.Join("|", Trace.Events));
+                    return string.Join(";", results);
+                }
+            }
+            """);
+
+        Assert.Equal(string.Join(";",
+            "Price=20",
+            "Stock=7",
+            "Cached=cached",
+            "Ping=True",
+            "Events=" + string.Join("|",
+                "B>GetPrice", "A>GetPrice", "A<GetPrice", "B<GetPrice",
+                "B>GetStockAsync", "A>GetStockAsync", "B<GetStockAsync",
+                "B>NotifyAsync", "A>NotifyAsync", "B<NotifyAsync",
+                "B>Cached",
+                "B>Ping")), log);
+    }
+
+    /// <summary>
+    /// Compiles <paramref name="source"/> with the generator (failing on any compiler warning), loads it into a
+    /// collectible context and returns the result of its <c>Entry.Run()</c> method.
+    /// </summary>
+    private static string CompileAndRun(string assemblyName, string source)
+    {
+        var (_, _, image) = CompileWithGenerator(assemblyName, source);
+        var context = new System.Runtime.Loader.AssemblyLoadContext(assemblyName, isCollectible: true);
+        try
+        {
+            var assembly = context.LoadFromStream(new MemoryStream(image));
+            var run = assembly.GetType("Entry", throwOnError: true)!.GetMethod("Run")!;
+            return (string)run.Invoke(null, null)!;
+        }
+        finally
+        {
+            context.Unload();
+        }
+    }
+
     // ── AW010: duplicate interceptor target ───────────────────────────────────
 
     [Fact]
@@ -1480,9 +1740,9 @@ public class DiagnosticTests
     [Fact]
     public void TwoAutoWireProjects_InReferenceChain_CompileWithoutConflicts()
     {
-        var (library, _) = CompileWithGenerator("LibraryB", LibraryWithInterceptorTypeSource);
+        var (library, _, _) = CompileWithGenerator("LibraryB", LibraryWithInterceptorTypeSource);
 
-        var (app, appSources) = CompileWithGenerator("AppA", """
+        var (app, appSources, _) = CompileWithGenerator("AppA", """
             using AutoWire;
             using Microsoft.Extensions.DependencyInjection;
 
@@ -1542,7 +1802,7 @@ public class DiagnosticTests
     [Fact]
     public void CustomMethodName_IsPublic_AndCallableFromReferencingAutoWireProject()
     {
-        var (library, _) = CompileWithGenerator("LibraryB", """
+        var (library, _, _) = CompileWithGenerator("LibraryB", """
             [assembly: AutoWire.AutoWireOptions(MethodName = "AddLibraryB")]
             namespace LibraryB
             {
@@ -1575,7 +1835,7 @@ public class DiagnosticTests
     /// Runs the generator, then compiles and emits the result, failing on any compiler warning or error
     /// (e.g. CS0436, CS0121) so multi-project scenarios behave as they would with TreatWarningsAsErrors.
     /// </summary>
-    private static (MetadataReference Reference, IReadOnlyList<string> GeneratedSources) CompileWithGenerator(
+    private static (MetadataReference Reference, IReadOnlyList<string> GeneratedSources, byte[] Image) CompileWithGenerator(
         string assemblyName,
         string source,
         params MetadataReference[] additionalReferences)
@@ -1618,7 +1878,8 @@ public class DiagnosticTests
             .SelectMany(r => r.GeneratedSources)
             .Select(s => s.SourceText.ToString())
             .ToList();
-        return (MetadataReference.CreateFromImage(stream.ToArray()), generated);
+        var image = stream.ToArray();
+        return (MetadataReference.CreateFromImage(image), generated, image);
     }
     private static IReadOnlyList<Diagnostic> RunGeneratorWithConfig(string source, string? editorConfig = null, string? globalConfig = null)
     {

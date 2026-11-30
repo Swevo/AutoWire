@@ -1,35 +1,4 @@
-using System.Collections.Immutable;
-
 namespace AutoWire;
-
-internal sealed class MethodSignature
-{
-    public string Name { get; }
-    public string ReturnType { get; }
-    public ImmutableArray<(string Type, string Name)> Parameters { get; }
-    public bool IsVoid { get; }
-    public bool IsTask { get; }
-    public bool IsTaskOfT { get; }
-    public string? TaskResultType { get; }
-
-    public MethodSignature(
-        string name,
-        string returnType,
-        ImmutableArray<(string Type, string Name)> parameters,
-        bool isVoid,
-        bool isTask,
-        bool isTaskOfT,
-        string? taskResultType)
-    {
-        Name = name;
-        ReturnType = returnType;
-        Parameters = parameters;
-        IsVoid = isVoid;
-        IsTask = isTask;
-        IsTaskOfT = isTaskOfT;
-        TaskResultType = taskResultType;
-    }
-}
 
 internal sealed class InterceptorInfo
 {
@@ -37,27 +6,37 @@ internal sealed class InterceptorInfo
     public string ServiceType { get; }
     public string Lifetime { get; }
     public string ProxyClassName { get; }
-    public ImmutableArray<MethodSignature> Methods { get; }
+
+    /// <summary>Fully rendered proxy class source; part of equality so interface changes regenerate the proxy.</summary>
+    public string ProxySource { get; }
+
+    /// <summary>Whether the consumer's <c>ServiceDescriptor</c> exposes <c>IsKeyedService</c> (DI 8+).</summary>
+    public bool SupportsKeyedServices { get; }
 
     public InterceptorInfo(
         string interceptorType,
         string serviceType,
         string lifetime,
         string proxyClassName,
-        ImmutableArray<MethodSignature> methods)
+        string proxySource,
+        bool supportsKeyedServices)
     {
         InterceptorType = interceptorType;
         ServiceType = serviceType;
         Lifetime = lifetime;
         ProxyClassName = proxyClassName;
-        Methods = methods;
+        ProxySource = proxySource;
+        SupportsKeyedServices = supportsKeyedServices;
     }
 
     public override bool Equals(object? obj) =>
         obj is InterceptorInfo other &&
         InterceptorType == other.InterceptorType &&
         ServiceType == other.ServiceType &&
-        Lifetime == other.Lifetime;
+        Lifetime == other.Lifetime &&
+        ProxyClassName == other.ProxyClassName &&
+        ProxySource == other.ProxySource &&
+        SupportsKeyedServices == other.SupportsKeyedServices;
 
     public override int GetHashCode()
     {
@@ -66,6 +45,7 @@ internal sealed class InterceptorInfo
             var h = InterceptorType.GetHashCode();
             h = h * 397 ^ ServiceType.GetHashCode();
             h = h * 397 ^ Lifetime.GetHashCode();
+            h = h * 397 ^ ProxySource.GetHashCode();
             return h;
         }
     }

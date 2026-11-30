@@ -145,7 +145,7 @@ public class CheckoutController(IOrderService orders, ICache cache)
 | `[Options("Section")]` | — | `services.AddOptions<T>().BindConfiguration("Section").ValidateDataAnnotations().ValidateOnStart()` |
 | `[HttpClient]` | — | `services.AddHttpClient<T>()` |
 | `[Validate]` | Scoped | `services.AddScoped<IValidator<T>, ValidatorClass>()` |
-| `[Interceptor(typeof(IFoo))]` | Scoped (proxy) | Generates a `file sealed` proxy class; registers it as `IFoo` implementation |
+| `[Interceptor(typeof(IFoo))]` | Scoped (proxy) | Generates a `file sealed` proxy class; registers it as `IFoo`, wrapping the existing `IFoo` registration |
 | `[Endpoint("GET", "/route")]` | — | `app.MapGet("/route", ClassName.Handle)` via generated `MapAutoWireEndpoints()` |
 
 All attributes (except `[HostedService]` and `[Factory]`) support these shared properties:
@@ -493,7 +493,7 @@ public class LoggingInterceptor : IAutoWireInterceptor { ... }
 
 ```csharp
 // ⚠ AW011: The interface 'IEmptyContract' passed to [Interceptor] on 'MyInterceptor'
-//           has no non-generic, non-ref/out instance methods. The proxy will be empty.
+//           has no interceptable instance methods, so the interceptor has no effect.
 public interface IEmptyContract { }   // no methods!
 [Interceptor(typeof(IEmptyContract))]
 public class MyInterceptor : IAutoWireInterceptor { ... }
@@ -1127,6 +1127,9 @@ public class OrderController(IValidator<CreateOrderRequest> validator, IOrderSer
 ```csharp
 using AutoWire;
 
+[Scoped(typeof(IOrderService))]
+public class OrderService : IOrderService { ... }   // the inner service
+
 [Interceptor(typeof(IOrderService))]
 public class LoggingInterceptor : IAutoWireInterceptor
 {
@@ -1136,27 +1139,34 @@ public class LoggingInterceptor : IAutoWireInterceptor
     public void Intercept(IAutoWireInvocation invocation)
     {
         _logger.LogInformation("Calling {Method}", invocation.MethodName);
-        // Proceed is implicit — the proxy calls this interceptor once per method.
-        // To return a value: invocation.Result = /* computed value */;
+        invocation.Proceed();   // runs OrderService; its result is in invocation.ReturnValue
+        _logger.LogInformation("{Method} returned {Result}", invocation.MethodName, invocation.ReturnValue);
     }
 }
 ```
 
-AutoWire generates a `file sealed` proxy class and registers it as the `IOrderService` implementation:
+AutoWire generates a `file sealed` proxy class. At the end of `AddAutoWireServices()` it removes the latest
+non-keyed `IOrderService` registration, keeps it as the **inner service** (preserving its lifetime, factory or
+instance) and registers the proxy as `IOrderService` in its place:
 
 ```csharp
-// Generated:
-services.AddScoped<IOrderService>(sp =>
-    new AutoWire_Proxy_OrderService_with_LoggingInterceptor(
-        sp.GetRequiredService<LoggingInterceptor>()));
+// Generated (simplified):
 services.AddScoped<LoggingInterceptor>();
+AutoWire_InterceptorRegistration.Add<IOrderService>(services, ServiceLifetime.Scoped,
+    static (sp, inner) => new AutoWire_Proxy_OrderService_with_LoggingInterceptor(
+        sp.GetRequiredService<LoggingInterceptor>(), inner));
 
 file sealed class AutoWire_Proxy_OrderService_with_LoggingInterceptor : IOrderService
 {
-    private readonly LoggingInterceptor _interceptor;
-    // ... proxy methods that call _interceptor.Intercept(invocation)
+    // Each interface method builds an invocation and calls _interceptor.Intercept(invocation);
+    // invocation.Proceed() calls the same method on the inner service with invocation.Arguments.
 }
 ```
+
+The inner service can come from an AutoWire attribute or from a manual registration made **before**
+`AddAutoWireServices()`. If there is none, the proxy still works for interceptors that short-circuit, but
+`Proceed()` throws an `InvalidOperationException`. Several interceptors on the same interface chain: each wraps
+the previous proxy, applied in interceptor type-name order (the last one is outermost).
 
 ### `IAutoWireInterceptor` and `IAutoWireInvocation`
 
@@ -1169,10 +1179,23 @@ public interface IAutoWireInterceptor
 public interface IAutoWireInvocation
 {
     string MethodName { get; }
-    object?[] Arguments { get; }
-    object? Result { get; set; }   // set this to return a value from a non-void method
+    object?[] Arguments { get; }      // may be modified before Proceed()
+    object? ReturnValue { get; set; } // set without calling Proceed() to short-circuit, or replace after it
+    void Proceed();                   // calls the inner service and stores its result in ReturnValue
 }
 ```
+
+For `Task`/`ValueTask` methods, `ReturnValue` holds the task returned by the inner service after `Proceed()`.
+To run code after it completes, replace it with a continuation:
+
+```csharp
+invocation.Proceed();
+if (invocation.ReturnValue is Task<Order> task)
+    invocation.ReturnValue = LogWhenDoneAsync(task);
+```
+
+When short-circuiting an async method you may set either a task or the plain result
+(`invocation.ReturnValue = cachedOrder` for `Task<Order>`); leaving it `null` returns a completed task or `default`.
 
 ### Controlling lifetime
 
@@ -1183,16 +1206,20 @@ The proxy is registered with the same lifetime as the interceptor. Override with
 public class CachingInterceptor : IAutoWireInterceptor { ... }
 ```
 
-### Supported method signatures
+### Supported members
 
-| Method kind | Supported |
+| Member kind | Behaviour |
 |---|---|
-| `void` methods | ✅ |
-| Value-returning methods | ✅ — set `invocation.Result` |
-| `Task` / `ValueTask` | ✅ |
-| `Task<T>` / `ValueTask<T>` | ✅ — set `invocation.Result` |
-| Generic methods | ⛔ Skipped (proxy emits no wrapper) |
-| `ref` / `out` parameters | ⛔ Skipped |
+| `void` methods | ✅ Intercepted |
+| Value-returning methods | ✅ Intercepted — `ReturnValue` holds the result |
+| `Task` / `ValueTask` | ✅ Intercepted — `ReturnValue` holds the task |
+| `Task<T>` / `ValueTask<T>` | ✅ Intercepted — `ReturnValue` holds the task (or set a `T` to short-circuit) |
+| Generic methods | ✅ Intercepted (constraints are preserved) |
+| Inherited interface methods | ✅ Intercepted |
+| Properties, indexers and events | ➡ Forwarded to the inner service, not intercepted |
+| `ref` / `out` / `in` parameters, ref returns, ref struct or pointer types | ➡ Forwarded, not intercepted |
+
+The target must be an interface; `[Interceptor]` on a class type is ignored.
 
 ### AW010 — duplicate interceptor targets
 
@@ -1663,7 +1690,7 @@ AW013 is intentionally a **warning**, not an error. It only means AutoWire could
 Use `[TryScoped]`, `[TrySingleton]`, or `[TryTransient]`. These generate `TryAddScoped/Singleton/Transient` calls — the registration is silently skipped if the service type is already registered by the consumer.
 
 **Q: I'm getting AW011 — what does it mean?**
-AW011 fires when `[Interceptor(typeof(IFoo))]` is applied and `IFoo` has no methods that can be proxied (i.e., no non-generic, non-ref/out instance methods). The proxy class would be generated but would be empty — the interception has no effect. Check that you passed an interface type (not a concrete class), and that the interface declares at least one instance method.
+AW011 fires when `[Interceptor(typeof(IFoo))]` is applied and `IFoo` has no methods that can be intercepted (properties, events and methods with ref/out/in, pointer or ref struct parameters or returns are only forwarded). The proxy would forward everything to the inner service, so the interception has no effect. Check that you passed an interface type (not a concrete class), and that the interface declares at least one instance method.
 
 **Q: Can I register one class against multiple interfaces?**
 Yes — three ways, in order of preference:
@@ -1696,7 +1723,7 @@ Incremental source generators only re-run when a decorated class changes. The ov
 Yes — use `[Validate]` on your `AbstractValidator<T>` subclass. AutoWire walks the inheritance chain, extracts `T`, and emits `services.AddScoped<IValidator<T>, MyValidator>()`. No manual registration required. AutoWire itself doesn't depend on FluentValidation.
 
 **Q: Can I add AOP-style interception without a DI framework like Autofac?**
-Yes — use `[Interceptor(typeof(IMyService))]` on a class implementing `IAutoWireInterceptor`. AutoWire generates a compile-time proxy class (no reflection) that routes every non-generic instance method through `Intercept(IAutoWireInvocation)`. Set `invocation.Result` to return a value from value-returning methods.
+Yes — use `[Interceptor(typeof(IMyService))]` on a class implementing `IAutoWireInterceptor`. AutoWire generates a compile-time proxy class (no reflection) that routes every interface method (including generic and async methods) through `Intercept(IAutoWireInvocation)`. Call `invocation.Proceed()` to run the wrapped service, or set `invocation.ReturnValue` without proceeding to short-circuit.
 
 **Q: I'm getting AW009 — what does it mean?**
 `[HostedService]` classes run for the application's lifetime (equivalent to Singleton scope). Injecting a `[Scoped]` service directly creates a captive dependency — the scoped service is never released when its scope ends. Use the AW009 code fix (Alt+Enter) to automatically rewrite the constructor to accept `IServiceScopeFactory` instead, then create a short-lived scope inside `ExecuteAsync`.

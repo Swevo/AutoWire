@@ -130,11 +130,11 @@ public sealed class AutoWireGenerator : IIncrementalGenerator
     private static readonly DiagnosticDescriptor AW011EmptyInterceptorInterface = new(
         id: "AW011",
         title: "[Interceptor] target interface has no interceptable methods",
-        messageFormat: "The interface '{0}' passed to [Interceptor] on '{1}' has no non-generic, non-ref/out instance methods. The generated proxy class will be empty and the interception will have no effect.",
+        messageFormat: "The interface '{0}' passed to [Interceptor] on '{1}' has no interceptable instance methods. Members are forwarded to the inner service without interception, so the [Interceptor] has no effect.",
         category: "AutoWire",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Either pass a concrete interface that declares instance methods, or remove the [Interceptor] attribute. Generic methods and methods with ref/out parameters are not proxied.");
+        description: "Either pass a concrete interface that declares instance methods, or remove the [Interceptor] attribute. Properties, events and methods with ref/out/in, pointer or ref struct parameters or returns are forwarded without interception.");
 
     private static readonly DiagnosticDescriptor AW012DecoratorServiceTypeMismatch = new(
         id: "AW012",
@@ -703,8 +703,9 @@ public sealed class AutoWireGenerator : IIncrementalGenerator
 
             /// <summary>
             /// Registers the decorated class as a compile-time interceptor for the specified service type.
-            /// AutoWire generates a proxy class implementing <typeparamref name="TService"/> that routes every
-            /// method call through this class's <c>IAutoWireInterceptor.Intercept</c> implementation.
+            /// AutoWire generates a proxy class implementing the service interface that routes every method call
+            /// through this class's <c>IAutoWireInterceptor.Intercept</c> implementation; call <c>Proceed()</c> to
+            /// invoke the service implementation registered before the proxy (the inner service).
             /// No runtime proxy library required — the proxy is emitted as C# source at build time.
             /// </summary>
             /// <example>
@@ -786,7 +787,7 @@ public sealed class AutoWireGenerator : IIncrementalGenerator
                 string MethodName { get; }
                 /// <summary>The arguments passed to the method. You may modify them before calling <see cref="Proceed"/>.</summary>
                 object?[] Arguments { get; }
-                /// <summary>Gets or sets the return value. Set this before <see cref="Proceed"/> to short-circuit; or override after Proceed to change the result.</summary>
+                /// <summary>Gets or sets the return value. Set it without calling <see cref="Proceed"/> to short-circuit, or replace it after Proceed to change the result. For <c>Task</c>/<c>ValueTask</c> methods it holds the task returned by the inner service.</summary>
                 object? ReturnValue { get; set; }
                 /// <summary>Calls the actual inner implementation. Must be called to complete the invocation unless you want to short-circuit.</summary>
                 void Proceed();
@@ -1693,19 +1694,7 @@ public sealed class AutoWireGenerator : IIncrementalGenerator
                         if (attr.ConstructorArguments.Length == 0) continue;
                         if (attr.ConstructorArguments[0].Value is not INamedTypeSymbol serviceType) continue;
 
-                        // Check if there are any interceptable methods
-                        var hasInterceptable = false;
-                        foreach (var member in serviceType.GetMembers().OfType<IMethodSymbol>())
-                        {
-                            if (member.IsStatic || member.MethodKind != MethodKind.Ordinary) continue;
-                            if (member.IsGenericMethod) continue;
-                            var hasRefOut = false;
-                            foreach (var p in member.Parameters)
-                                if (p.RefKind != RefKind.None) { hasRefOut = true; break; }
-                            if (!hasRefOut) { hasInterceptable = true; break; }
-                        }
-
-                        if (!hasInterceptable)
+                        if (!InterceptorProxyEmitter.GetProxiedMethods(serviceType).Any(InterceptorProxyEmitter.IsInterceptable))
                         {
                             var loc = interceptorSymbol.Locations.Length > 0 ? interceptorSymbol.Locations[0] : Location.None;
                             return new DiagnosticInfo("AW011", loc, new[] { serviceType.Name, interceptorSymbol.Name });
@@ -3419,12 +3408,18 @@ public sealed class AutoWireGenerator : IIncrementalGenerator
         if (ctx.TargetSymbol is not INamedTypeSymbol interceptorSymbol)
             return ImmutableArray<InterceptorInfo>.Empty;
 
+        var supportsKeyedServices = ctx.SemanticModel.Compilation
+            .GetTypeByMetadataName("Microsoft.Extensions.DependencyInjection.ServiceDescriptor")?
+            .GetMembers("IsKeyedService").Length > 0;
+
         var builder = ImmutableArray.CreateBuilder<InterceptorInfo>(ctx.Attributes.Length);
         foreach (var attr in ctx.Attributes)
         {
             if (attr.ConstructorArguments.Length == 0) continue;
             if (attr.ConstructorArguments[0].Value is not ITypeSymbol serviceTypeSymbol) continue;
-            if (serviceTypeSymbol is not INamedTypeSymbol namedService) continue;
+            // The proxy implements the service explicitly, so only interfaces can be intercepted.
+            if (serviceTypeSymbol is not INamedTypeSymbol { TypeKind: TypeKind.Interface } namedService) continue;
+            if (namedService.IsUnboundGenericType) continue;
 
             var lifetime = "Scoped";
             foreach (var na in attr.NamedArguments)
@@ -3439,44 +3434,9 @@ public sealed class AutoWireGenerator : IIncrementalGenerator
             var interceptorSimple = interceptorSymbol.Name;
             var serviceSimple = namedService.Name.TrimStart('I');
             var proxyClassName = $"AutoWire_Proxy_{serviceSimple}_with_{interceptorSimple}";
+            var proxySource = InterceptorProxyEmitter.Render(namedService, serviceFqn, interceptorFqn, proxyClassName);
 
-            // Collect all non-generic instance methods from the interface
-            var methods = ImmutableArray.CreateBuilder<MethodSignature>();
-            foreach (var member in namedService.GetMembers().OfType<IMethodSymbol>())
-            {
-                if (member.IsStatic || member.MethodKind != MethodKind.Ordinary) continue;
-                if (member.IsGenericMethod) continue; // skip generic methods for now
-
-                var returnFqn = member.ReturnType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-                var isVoid = member.ReturnsVoid;
-
-                var isTask = !isVoid &&
-                    (member.ReturnType.ToDisplayString() == "System.Threading.Tasks.Task" ||
-                     member.ReturnType.ToDisplayString() == "System.Threading.Tasks.ValueTask");
-                var isTaskOfT = !isVoid && !isTask &&
-                    member.ReturnType is INamedTypeSymbol rt && rt.IsGenericType &&
-                    (rt.OriginalDefinition.ToDisplayString() == "System.Threading.Tasks.Task<TResult>" ||
-                     rt.OriginalDefinition.ToDisplayString() == "System.Threading.Tasks.ValueTask<TResult>");
-
-                string? taskResultType = null;
-                if (isTaskOfT && member.ReturnType is INamedTypeSymbol rtGeneric)
-                    taskResultType = rtGeneric.TypeArguments[0].ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-
-                var parameters = ImmutableArray.CreateBuilder<(string, string)>(member.Parameters.Length);
-                var hasRefOrOut = false;
-                foreach (var p in member.Parameters)
-                {
-                    if (p.RefKind != RefKind.None) { hasRefOrOut = true; break; }
-                    parameters.Add((p.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), p.Name));
-                }
-                if (hasRefOrOut) continue; // skip ref/out for now
-
-                methods.Add(new MethodSignature(
-                    member.Name, returnFqn, parameters.ToImmutable(),
-                    isVoid, isTask, isTaskOfT, taskResultType));
-            }
-
-            builder.Add(new InterceptorInfo(interceptorFqn, serviceFqn, lifetime, proxyClassName, methods.ToImmutable()));
+            builder.Add(new InterceptorInfo(interceptorFqn, serviceFqn, lifetime, proxyClassName, proxySource, supportsKeyedServices));
         }
         return builder.ToImmutable();
     }
@@ -4020,12 +3980,13 @@ public sealed class AutoWireGenerator : IIncrementalGenerator
         if (!interceptors.IsEmpty)
         {
             sb.AppendLine();
-            foreach (var intc in interceptors.OrderBy(static i => i.InterceptorType))
+            // Each proxy replaces the latest registration of its service and wraps it as the inner implementation,
+            // so interceptors for the same service chain in InterceptorType order (last = outermost).
+            foreach (var intc in interceptors.OrderBy(static i => i.InterceptorType).ThenBy(static i => i.ServiceType))
             {
-                sb.AppendLine($"        services.Add{intc.Lifetime}<{intc.ServiceType}>(sp =>");
-                sb.AppendLine($"            new {intc.ProxyClassName}(");
-                sb.AppendLine($"                sp.GetRequiredService<{intc.InterceptorType}>()));");
                 sb.AppendLine($"        services.Add{intc.Lifetime}<{intc.InterceptorType}>();");
+                sb.AppendLine($"        AutoWire_InterceptorRegistration.Add<{intc.ServiceType}>(services, global::Microsoft.Extensions.DependencyInjection.ServiceLifetime.{intc.Lifetime},");
+                sb.AppendLine($"            static (sp, inner) => new {intc.ProxyClassName}(sp.GetRequiredService<{intc.InterceptorType}>(), inner));");
             }
         }
 
@@ -4043,10 +4004,6 @@ public sealed class AutoWireGenerator : IIncrementalGenerator
 
         sb.AppendLine("        return services;");
         sb.AppendLine("    }");
-
-        // ── Proxy classes ─────────────────────────────────────────────────────
-        foreach (var intc in interceptors)
-            EmitProxyClass(sb, intc);
 
         // ── Module methods ────────────────────────────────────────────────────
         var moduleGroups = new Dictionary<string, List<RegistrationInfo>>(StringComparer.Ordinal);
@@ -4111,6 +4068,16 @@ public sealed class AutoWireGenerator : IIncrementalGenerator
         }
 
         sb.AppendLine("}");
+
+        // File-local types must be top-level, so proxies are emitted after the extension class.
+        if (!interceptors.IsEmpty)
+        {
+            InterceptorProxyEmitter.EmitInvocationClass(sb);
+            InterceptorProxyEmitter.EmitRegistrationHelper(sb, interceptors.Any(static i => i.SupportsKeyedServices));
+            foreach (var intc in interceptors.OrderBy(static i => i.ProxyClassName, StringComparer.Ordinal))
+                sb.Append(intc.ProxySource);
+        }
+
         return sb.ToString();
     }
 
@@ -4478,65 +4445,6 @@ public sealed class AutoWireGenerator : IIncrementalGenerator
             sb.AppendLine($"            }}");
             sb.AppendLine($"        }}");
         }
-    }
-
-    // ── Proxy class emitter ───────────────────────────────────────────────────
-
-    private static void EmitProxyClass(StringBuilder sb, InterceptorInfo intc)
-    {
-        sb.AppendLine();
-        sb.AppendLine($"file sealed class {intc.ProxyClassName} : {intc.ServiceType}");
-        sb.AppendLine("{");
-        sb.AppendLine($"    private readonly {intc.InterceptorType} _interceptor;");
-        sb.AppendLine($"    public {intc.ProxyClassName}({intc.InterceptorType} interceptor)");
-        sb.AppendLine("    {");
-        sb.AppendLine("        _interceptor = interceptor;");
-        sb.AppendLine("    }");
-
-        foreach (var method in intc.Methods)
-        {
-            var paramDecl = string.Join(", ", method.Parameters.Select(static p => $"{p.Type} {p.Name}"));
-            var paramNames = string.Join(", ", method.Parameters.Select(static p => p.Name));
-            var retType = method.IsVoid ? "void" : method.ReturnType;
-            sb.AppendLine();
-            sb.AppendLine($"    public {retType} {method.Name}({paramDecl})");
-            sb.AppendLine("    {");
-            sb.AppendLine($"        var __inv = new global::AutoWire.AutoWireInvocation(\"{method.Name}\", new object?[] {{ {paramNames} }});");
-            if (method.IsVoid)
-            {
-                sb.AppendLine("        _interceptor.Intercept(__inv);");
-            }
-            else if (method.IsTask)
-            {
-                sb.AppendLine("        _interceptor.Intercept(__inv);");
-                sb.AppendLine($"        return __inv.Result is System.Threading.Tasks.Task t ? t : {method.ReturnType}.CompletedTask;");
-            }
-            else if (method.IsTaskOfT && method.TaskResultType is not null)
-            {
-                sb.AppendLine("        _interceptor.Intercept(__inv);");
-                sb.AppendLine($"        return __inv.Result is System.Threading.Tasks.Task<{method.TaskResultType}> t ? t : System.Threading.Tasks.Task.FromResult(({method.TaskResultType})__inv.Result!);");
-            }
-            else
-            {
-                sb.AppendLine("        _interceptor.Intercept(__inv);");
-                sb.AppendLine($"        return ({method.ReturnType})__inv.Result!;");
-            }
-            sb.AppendLine("    }");
-        }
-
-        sb.AppendLine("}");
-        sb.AppendLine();
-        sb.AppendLine($"file sealed class AutoWireInvocation : global::AutoWire.IAutoWireInvocation");
-        sb.AppendLine("{");
-        sb.AppendLine("    public string MethodName { get; }");
-        sb.AppendLine("    public object?[] Arguments { get; }");
-        sb.AppendLine("    public object? Result { get; set; }");
-        sb.AppendLine("    public AutoWireInvocation(string methodName, object?[] arguments)");
-        sb.AppendLine("    {");
-        sb.AppendLine("        MethodName = methodName;");
-        sb.AppendLine("        Arguments = arguments;");
-        sb.AppendLine("    }");
-        sb.AppendLine("}");
     }
 
     private static void EmitLine(StringBuilder sb, RegistrationInfo reg, string svc, bool hasConfigurationType, string indent = "        ")
