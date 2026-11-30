@@ -1460,6 +1460,160 @@ public class DiagnosticTests
         Assert.All(diagnostics, d => Assert.True(d.Location.IsInSource, $"{d.Id} has a non-source location"));
     }
 
+    // ── Multi-project: two AutoWire projects in one reference chain ───────────
+
+    private const string LibraryWithInterceptorTypeSource = """
+        namespace LibraryB
+        {
+            public interface ILibService { string Get(); }
+            [AutoWire.Scoped]
+            public class LibService : ILibService { public string Get() => "lib"; }
+
+            // Public interceptor type: the contracts must stay public and resolvable in every referencing project.
+            public class LibInterceptor : AutoWire.IAutoWireInterceptor
+            {
+                public void Intercept(AutoWire.IAutoWireInvocation invocation) => invocation.Proceed();
+            }
+        }
+        """;
+
+    [Fact]
+    public void TwoAutoWireProjects_InReferenceChain_CompileWithoutConflicts()
+    {
+        var (library, _) = CompileWithGenerator("LibraryB", LibraryWithInterceptorTypeSource);
+
+        var (app, appSources) = CompileWithGenerator("AppA", """
+            using AutoWire;
+            using Microsoft.Extensions.DependencyInjection;
+
+            [assembly: AutoWire.ScanAssembly(typeof(LibraryB.LibService))]
+
+            namespace AppA
+            {
+                public interface IAppService { string Get(); }
+                [Scoped]
+                public class AppService : IAppService { public string Get() => "app"; }
+
+                public class AppInterceptor : IAutoWireInterceptor
+                {
+                    public void Intercept(IAutoWireInvocation invocation) => invocation.Proceed();
+                }
+
+                public static class Startup
+                {
+                    public static string Graph => AutoWireDependencyGraph.Mermaid;
+
+                    public static IServiceCollection Configure(IServiceCollection services)
+                    {
+                        services.AddAutoWireServices();
+                        services.OverrideService<IAppService, AppService>();
+                        return services;
+                    }
+                }
+            }
+            """, library);
+
+        // AppA reuses LibraryB's public interceptor contracts instead of declaring a conflicting copy.
+        Assert.DoesNotContain(appSources, s => s.Contains("interface IAutoWireInterceptor"));
+
+        CompileWithGenerator("AppA.Tests", """
+            using AutoWire;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace AppA.Tests
+            {
+                [Scoped]
+                public class FakeService : AppA.IAppService { public string Get() => "fake"; }
+
+                public static class Fixture
+                {
+                    public static IServiceCollection Build(IServiceCollection services)
+                    {
+                        AppA.Startup.Configure(services);
+                        services.AddAutoWireServices();
+                        services.OverrideService<AppA.IAppService, FakeService>();
+                        return services;
+                    }
+                }
+            }
+            """, library, app);
+    }
+
+    [Fact]
+    public void CustomMethodName_IsPublic_AndCallableFromReferencingAutoWireProject()
+    {
+        var (library, _) = CompileWithGenerator("LibraryB", """
+            [assembly: AutoWire.AutoWireOptions(MethodName = "AddLibraryB")]
+            namespace LibraryB
+            {
+                public interface ILibService { }
+                [AutoWire.Scoped]
+                public class LibService : ILibService { }
+            }
+            """);
+
+        CompileWithGenerator("AppA", """
+            using AutoWire;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace AppA
+            {
+                public interface IAppService { }
+                [Scoped]
+                public class AppService : IAppService { }
+
+                public static class Startup
+                {
+                    public static IServiceCollection Configure(IServiceCollection services) =>
+                        services.AddLibraryB().AddAutoWireServices();
+                }
+            }
+            """, library);
+    }
+
+    /// <summary>
+    /// Runs the generator, then compiles and emits the result, failing on any compiler warning or error
+    /// (e.g. CS0436, CS0121) so multi-project scenarios behave as they would with TreatWarningsAsErrors.
+    /// </summary>
+    private static (MetadataReference Reference, IReadOnlyList<string> GeneratedSources) CompileWithGenerator(
+        string assemblyName,
+        string source,
+        params MetadataReference[] additionalReferences)
+    {
+        // Exclude this test assembly: it is itself built with AutoWire and would add a third AutoWire project.
+        var testAssemblyPath = typeof(DiagnosticTests).Assembly.Location;
+        var references = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES"))
+            ?.Split(Path.PathSeparator)
+            .Where(path => !string.Equals(path, testAssemblyPath, StringComparison.OrdinalIgnoreCase))
+            .Select(path => (MetadataReference)MetadataReference.CreateFromFile(path))
+            .ToList()
+            ?? new List<MetadataReference>();
+        references.AddRange(additionalReferences);
+
+        var compilation = CSharpCompilation.Create(
+            assemblyName,
+            [CSharpSyntaxTree.ParseText(source, path: assemblyName + ".cs")],
+            references,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
+
+        var driver = CSharpGeneratorDriver
+            .Create(new AutoWire.AutoWireGenerator())
+            .RunGeneratorsAndUpdateCompilation(compilation, out var output, out _);
+
+        using var stream = new MemoryStream();
+        var emitResult = output.Emit(stream);
+        var problems = emitResult.Diagnostics
+            .Where(d => d.Severity >= DiagnosticSeverity.Warning && !d.Id.StartsWith("AW", StringComparison.Ordinal))
+            .ToList();
+        Assert.True(emitResult.Success && problems.Count == 0,
+            $"{assemblyName}:{Environment.NewLine}{string.Join(Environment.NewLine, problems)}");
+
+        var generated = driver.GetRunResult().Results
+            .SelectMany(r => r.GeneratedSources)
+            .Select(s => s.SourceText.ToString())
+            .ToList();
+        return (MetadataReference.CreateFromImage(stream.ToArray()), generated);
+    }
     private static IReadOnlyList<Diagnostic> RunGeneratorWithConfig(string source, string? editorConfig = null, string? globalConfig = null)
     {
         var root = OperatingSystem.IsWindows() ? @"C:\src" : "/src";

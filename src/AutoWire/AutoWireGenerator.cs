@@ -34,6 +34,8 @@ public sealed class AutoWireGenerator : IIncrementalGenerator
     private const string ScanAssemblyFqn      = "AutoWire.ScanAssemblyAttribute";
     private const string EndpointFqn          = "AutoWire.EndpointAttribute";
 
+    private const string DefaultMethodName = "AddAutoWireServices";
+
     // ── Diagnostics ────────────────────────────────────────────────────────────
     private static readonly DiagnosticDescriptor AW001AbstractClass = new(
         id: "AW001",
@@ -320,7 +322,7 @@ public sealed class AutoWireGenerator : IIncrementalGenerator
                 public ScopedAttribute(Type serviceType1, Type serviceType2, params Type[] additionalTypes)
                 {
                     ServiceType = serviceType1;
-                    ServiceTypes = new[] { serviceType1, serviceType2 }.Concat(additionalTypes).ToArray();
+                    ServiceTypes = global::System.Linq.Enumerable.ToArray(global::System.Linq.Enumerable.Concat(new[] { serviceType1, serviceType2 }, additionalTypes));
                 }
             }
             [AttributeUsage(AttributeTargets.Class, AllowMultiple = true, Inherited = false)]
@@ -354,7 +356,7 @@ public sealed class AutoWireGenerator : IIncrementalGenerator
                 public SingletonAttribute(Type serviceType1, Type serviceType2, params Type[] additionalTypes)
                 {
                     ServiceType = serviceType1;
-                    ServiceTypes = new[] { serviceType1, serviceType2 }.Concat(additionalTypes).ToArray();
+                    ServiceTypes = global::System.Linq.Enumerable.ToArray(global::System.Linq.Enumerable.Concat(new[] { serviceType1, serviceType2 }, additionalTypes));
                 }
             }
 
@@ -390,7 +392,7 @@ public sealed class AutoWireGenerator : IIncrementalGenerator
                 public TransientAttribute(Type serviceType1, Type serviceType2, params Type[] additionalTypes)
                 {
                     ServiceType = serviceType1;
-                    ServiceTypes = new[] { serviceType1, serviceType2 }.Concat(additionalTypes).ToArray();
+                    ServiceTypes = global::System.Linq.Enumerable.ToArray(global::System.Linq.Enumerable.Concat(new[] { serviceType1, serviceType2 }, additionalTypes));
                 }
             }
 
@@ -425,7 +427,7 @@ public sealed class AutoWireGenerator : IIncrementalGenerator
                 public TryScopedAttribute(Type serviceType1, Type serviceType2, params Type[] additionalTypes)
                 {
                     ServiceType = serviceType1;
-                    ServiceTypes = new[] { serviceType1, serviceType2 }.Concat(additionalTypes).ToArray();
+                    ServiceTypes = global::System.Linq.Enumerable.ToArray(global::System.Linq.Enumerable.Concat(new[] { serviceType1, serviceType2 }, additionalTypes));
                 }
             }
 
@@ -460,7 +462,7 @@ public sealed class AutoWireGenerator : IIncrementalGenerator
                 public TrySingletonAttribute(Type serviceType1, Type serviceType2, params Type[] additionalTypes)
                 {
                     ServiceType = serviceType1;
-                    ServiceTypes = new[] { serviceType1, serviceType2 }.Concat(additionalTypes).ToArray();
+                    ServiceTypes = global::System.Linq.Enumerable.ToArray(global::System.Linq.Enumerable.Concat(new[] { serviceType1, serviceType2 }, additionalTypes));
                 }
             }
 
@@ -495,7 +497,7 @@ public sealed class AutoWireGenerator : IIncrementalGenerator
                 public TryTransientAttribute(Type serviceType1, Type serviceType2, params Type[] additionalTypes)
                 {
                     ServiceType = serviceType1;
-                    ServiceTypes = new[] { serviceType1, serviceType2 }.Concat(additionalTypes).ToArray();
+                    ServiceTypes = global::System.Linq.Enumerable.ToArray(global::System.Linq.Enumerable.Concat(new[] { serviceType1, serviceType2 }, additionalTypes));
                 }
             }
 
@@ -546,10 +548,10 @@ public sealed class AutoWireGenerator : IIncrementalGenerator
             internal sealed class AutoWireOptionsAttribute : Attribute
             {
                 /// <summary>
-                /// The name of the generated extension method. Defaults to <c>AddAutoWireServices</c>.
-                /// Override this in test projects to avoid ambiguous extension method errors when both
-                /// production and test assemblies use AutoWire.
-                /// <example>[assembly: AutoWire.AutoWireOptions(MethodName = "AddTestServices")]</example>
+                /// The name of the generated extension method. Defaults to <c>AddAutoWireServices</c>, which is
+                /// generated as <c>internal</c> so projects that reference each other never clash. A custom name is
+                /// generated as <c>public</c>, so a library can expose its registrations to referencing projects.
+                /// <example>[assembly: AutoWire.AutoWireOptions(MethodName = "AddMyLibrary")]</example>
                 /// </summary>
                 public string MethodName { get; set; } = "AddAutoWireServices";
             }
@@ -702,7 +704,7 @@ public sealed class AutoWireGenerator : IIncrementalGenerator
             /// <summary>
             /// Registers the decorated class as a compile-time interceptor for the specified service type.
             /// AutoWire generates a proxy class implementing <typeparamref name="TService"/> that routes every
-            /// method call through this class's <see cref="IAutoWireInterceptor.Intercept"/> implementation.
+            /// method call through this class's <c>IAutoWireInterceptor.Intercept</c> implementation.
             /// No runtime proxy library required — the proxy is emitted as C# source at build time.
             /// </summary>
             /// <example>
@@ -726,27 +728,6 @@ public sealed class AutoWireGenerator : IIncrementalGenerator
                 public InterceptorAttribute(Type serviceType) { ServiceType = serviceType; }
             }
 
-            /// <summary>
-            /// Implement this interface on your interceptor class to intercept method calls routed through
-            /// the AutoWire-generated proxy.
-            /// </summary>
-            public interface IAutoWireInterceptor
-            {
-                void Intercept(IAutoWireInvocation invocation);
-            }
-
-            /// <summary>Represents a single method invocation being intercepted.</summary>
-            public interface IAutoWireInvocation
-            {
-                /// <summary>The name of the intercepted method.</summary>
-                string MethodName { get; }
-                /// <summary>The arguments passed to the method. You may modify them before calling <see cref="Proceed"/>.</summary>
-                object?[] Arguments { get; }
-                /// <summary>Gets or sets the return value. Set this before <see cref="Proceed"/> to short-circuit; or override after Proceed to change the result.</summary>
-                object? ReturnValue { get; set; }
-                /// <summary>Calls the actual inner implementation. Must be called to complete the invocation unless you want to short-circuit.</summary>
-                void Proceed();
-            }
 
             /// <summary>
             /// Marks a class as a minimal-API endpoint handler. The class must declare a <c>public static</c>
@@ -773,6 +754,58 @@ public sealed class AutoWireGenerator : IIncrementalGenerator
         }
         """;
 
+    // ── Interceptor contracts ──────────────────────────────────────────────────
+
+    private const string InterceptorInterfaceMetadataName = "AutoWire.IAutoWireInterceptor";
+    private const string InvocationInterfaceMetadataName = "AutoWire.IAutoWireInvocation";
+
+    /// <summary>
+    /// Public because user interceptors implement them on public classes. Emitted only when no referenced
+    /// assembly already exposes them, so two AutoWire projects in a reference chain share one definition
+    /// instead of producing CS0436 type conflicts.
+    /// </summary>
+    private const string InterceptorContractsSource = """
+        // <auto-generated by AutoWire/>
+        #nullable enable
+
+        namespace AutoWire
+        {
+            /// <summary>
+            /// Implement this interface on your interceptor class to intercept method calls routed through
+            /// the AutoWire-generated proxy.
+            /// </summary>
+            public interface IAutoWireInterceptor
+            {
+                void Intercept(IAutoWireInvocation invocation);
+            }
+
+            /// <summary>Represents a single method invocation being intercepted.</summary>
+            public interface IAutoWireInvocation
+            {
+                /// <summary>The name of the intercepted method.</summary>
+                string MethodName { get; }
+                /// <summary>The arguments passed to the method. You may modify them before calling <see cref="Proceed"/>.</summary>
+                object?[] Arguments { get; }
+                /// <summary>Gets or sets the return value. Set this before <see cref="Proceed"/> to short-circuit; or override after Proceed to change the result.</summary>
+                object? ReturnValue { get; set; }
+                /// <summary>Calls the actual inner implementation. Must be called to complete the invocation unless you want to short-circuit.</summary>
+                void Proceed();
+            }
+        }
+        """;
+
+    private static bool ReferencedAssemblyProvidesInterceptorContracts(Compilation compilation)
+    {
+        foreach (var assembly in compilation.SourceModule.ReferencedAssemblySymbols)
+        {
+            if (assembly.GetTypeByMetadataName(InterceptorInterfaceMetadataName) is { DeclaredAccessibility: Accessibility.Public } &&
+                assembly.GetTypeByMetadataName(InvocationInterfaceMetadataName) is { DeclaredAccessibility: Accessibility.Public })
+                return true;
+        }
+
+        return false;
+    }
+
     // ── Test-override helper source ────────────────────────────────────────────
 
     /// <summary>
@@ -795,7 +828,7 @@ public sealed class AutoWireGenerator : IIncrementalGenerator
             /// Test-helper extension methods for overriding AutoWire (or any) DI registrations in unit/integration
             /// test setup, e.g. <c>services.OverrideService&lt;IFoo, FakeFoo&gt;()</c>.
             /// </summary>
-            public static class AutoWireTestExtensions
+            internal static class AutoWireTestExtensions
             {
                 /// <summary>
                 /// Removes any existing registrations for <typeparamref name="TService"/> and registers
@@ -844,6 +877,14 @@ public sealed class AutoWireGenerator : IIncrementalGenerator
     {
         context.RegisterPostInitializationOutput(static ctx =>
             ctx.AddSource("AutoWireAttributes.g.cs", SourceText.From(AttributeSource, Encoding.UTF8)));
+
+        var needsInterceptorContracts = context.CompilationProvider.Select(static (compilation, _) =>
+            !ReferencedAssemblyProvidesInterceptorContracts(compilation));
+        context.RegisterSourceOutput(needsInterceptorContracts, static (ctx, needed) =>
+        {
+            if (!needed) return;
+            ctx.AddSource("AutoWireInterceptorContracts.g.cs", SourceText.From(InterceptorContractsSource, Encoding.UTF8));
+        });
 
         // Only emit the test-override helpers when Microsoft.Extensions.DependencyInjection.Abstractions
         // is actually referenced, so AutoWire consumers who use only non-DI attributes are unaffected.
@@ -906,11 +947,11 @@ public sealed class AutoWireGenerator : IIncrementalGenerator
         {
             var attr = compilation.Assembly.GetAttributes()
                 .FirstOrDefault(static a => a.AttributeClass?.ToDisplayString() == OptionsFqn);
-            if (attr is null) return "AddAutoWireServices";
+            if (attr is null) return DefaultMethodName;
             foreach (var na in attr.NamedArguments)
                 if (na.Key == "MethodName" && na.Value.Value is string s && s.Length > 0)
                     return s;
-            return "AddAutoWireServices";
+            return DefaultMethodName;
         });
 
         // ── AW006: transient IDisposable diagnostics ──────────────────────────
@@ -2270,7 +2311,7 @@ public sealed class AutoWireGenerator : IIncrementalGenerator
         sb.AppendLine("namespace AutoWire;");
         sb.AppendLine();
         sb.AppendLine("/// <summary>Compile-time Mermaid dependency graph of all AutoWire registrations. Paste <see cref=\"Mermaid\"/> into a Mermaid renderer (e.g. https://mermaid.live) to visualize the service graph.</summary>");
-        sb.AppendLine("public static class AutoWireDependencyGraph");
+        sb.AppendLine("internal static class AutoWireDependencyGraph");
         sb.AppendLine("{");
         sb.AppendLine("    /// <summary>A Mermaid <c>graph TD</c> diagram: nodes are AutoWire-registered services, edges are constructor dependencies.</summary>");
         sb.AppendLine("    public const string Mermaid = \"\"\"");
@@ -2323,7 +2364,7 @@ public sealed class AutoWireGenerator : IIncrementalGenerator
         sb.AppendLine("namespace AutoWire;");
         sb.AppendLine();
         sb.AppendLine("/// <summary>Auto-generated minimal API endpoint mappings for classes decorated with [Endpoint]. Source-generated by AutoWire — do not edit manually.</summary>");
-        sb.AppendLine("public static class AutoWireEndpointExtensions");
+        sb.AppendLine("internal static class AutoWireEndpointExtensions");
         sb.AppendLine("{");
         sb.AppendLine("    /// <summary>Maps every [Endpoint]-decorated class's Handle/HandleAsync method as a minimal API route.</summary>");
         sb.AppendLine("    public static global::Microsoft.AspNetCore.Routing.IEndpointRouteBuilder MapAutoWireEndpoints(this global::Microsoft.AspNetCore.Routing.IEndpointRouteBuilder app)");
@@ -3719,7 +3760,11 @@ public sealed class AutoWireGenerator : IIncrementalGenerator
         sb.AppendLine("namespace AutoWire;");
         sb.AppendLine();
         sb.AppendLine("/// <summary>Auto-generated service registration. Source-generated by AutoWire — do not edit manually.</summary>");
-        sb.AppendLine("public static partial class ServiceCollectionExtensions");
+        // Every AutoWire project generates AddAutoWireServices in this namespace, so a public default-named method
+        // would be ambiguous (CS0121) in any project that references another AutoWire project. A custom
+        // [AutoWireOptions(MethodName = ...)] name is unique, so it stays public for library authors to expose.
+        var accessibility = methodName == DefaultMethodName ? "internal" : "public";
+        sb.AppendLine($"{accessibility} static partial class ServiceCollectionExtensions");
         sb.AppendLine("{");
         sb.AppendLine("    /// <summary>");
         sb.AppendLine("    /// Registers all services decorated with <see cref=\"ScopedAttribute\"/>,");

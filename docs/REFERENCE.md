@@ -1674,7 +1674,7 @@ Yes — three ways, in order of preference:
 AW003 validates all types in the multi-type constructor at compile time.
 
 **Q: My test project also uses AutoWire and I'm getting an ambiguous method error.**
-Add `[assembly: AutoWire.AutoWireOptions(MethodName = "AddTestServices")]` to your test project. This renames the generated method so each project has a unique one.
+Since 1.27.1 the generated `AddAutoWireServices()` is `internal`, so each project calls its own and there is no ambiguity. You can still see CS0121 if the production project grants `InternalsVisibleTo` to the test project; then add `[assembly: AutoWire.AutoWireOptions(MethodName = "AddTestServices")]` to your test project so each project has a unique method.
 
 **Q: Does it work with SpecFlow / xUnit / NUnit test fixtures?**
 Yes. Call `AddAutoWireServices()` first, then register stubs/fakes after — last registration wins. See the [Testing & SpecFlow](#testing--specflow) section for a full example.
@@ -1743,9 +1743,14 @@ services.OverrideService<IClock>(new FixedClock(DateTimeOffset.UnixEpoch));
 
 ### Fixing ambiguous method errors in test projects
 
-If your **test project** also references AutoWire and decorates test doubles with `[Scoped]` etc., both assemblies generate `AddAutoWireServices()`, causing an ambiguous extension method error.
+Each AutoWire project generates its own `AddAutoWireServices()`. Since 1.27.1 it is `internal`, so a test project that uses AutoWire and references the production project calls its own method with no ambiguity. To call the **production project's** registrations from tests, either give that project a unique, **public** method name (a custom `MethodName` is generated as `public`):
 
-Fix it by adding one line to your test project:
+```csharp
+// Production project, any .cs file
+[assembly: AutoWire.AutoWireOptions(MethodName = "AddMyAppServices")]
+```
+
+or use `[assembly: ScanAssembly(typeof(SomeProductionType))]` in the test project. If the production project grants `InternalsVisibleTo` to the test project, both internal methods are visible and you get an ambiguous-call error (CS0121); fix it by renaming one of them:
 
 ```csharp
 // Any .cs file in the test project, e.g. GlobalUsings.cs
