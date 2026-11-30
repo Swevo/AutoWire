@@ -114,6 +114,13 @@ jobs:
       - name: Publish to NuGet.org
         env:
           NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+        # A tag build exists to publish, so a missing or rejected key must fail loudly rather than pass silently.
+        # --skip-duplicate makes the job safe to re-run after a partial publish (e.g. once an expired key is rotated).
         run: |
-          if [ -z "$NUGET_API_KEY" ]; then echo "::warning::NUGET_API_KEY not set"; exit 0; fi
-          dotnet nuget push nupkgs/*.nupkg --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
+          if [ -z "$NUGET_API_KEY" ]; then echo "::error::NUGET_API_KEY secret is not set; nothing was published."; exit 1; fi
+          for pkg in nupkgs/*.nupkg; do
+            if ! dotnet nuget push "$pkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate; then
+              echo "::error::Pushing $(basename "$pkg") failed. A 403 means the NUGET_API_KEY secret has expired or lacks push rights for this package ID: create a new key at https://www.nuget.org/account/apikeys with 'Push new packages and package versions' and glob pattern 'AutoWire*' (AutoWire.Templates is a new package ID), update the repository secret, then re-run this job."
+              exit 1
+            fi
+          done
