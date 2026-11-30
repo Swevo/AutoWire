@@ -7,7 +7,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- In your own app: <PackageReference Include="AutoWire" Version="1.27.0" /> -->
+    <!-- In your own app: <PackageReference Include="AutoWire" Version="1.27.1" /> -->
     <!-- The samples reference the generator project directly so they always match the current source. -->
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="9.*" />
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="9.*" />

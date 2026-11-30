@@ -14,7 +14,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Maui.Controls" Version="9.0.*" />
-    <!-- In your own app: <PackageReference Include="AutoWire" Version="1.27.0" /> -->
+    <!-- In your own app: <PackageReference Include="AutoWire" Version="1.27.1" /> -->
     <!-- The samples reference the generator project directly so they always match the current source. -->
   </ItemGroup>
   <ItemGroup>

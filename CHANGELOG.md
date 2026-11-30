@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.27.1] — 2026-11-30
+
+1.27.0 was tagged but never reached NuGet (the release job's NuGet API key had expired), so 1.27.1 is the first published 1.27 release and includes everything listed under 1.27.0.
+
+### Fixed
+- **`.editorconfig` severity is now honoured for every AWxxx diagnostic.** Diagnostics were reported against an external file location instead of the source syntax tree, so `dotnet_diagnostic.AW013.severity = none` (or any other severity) under `[*.cs]` was ignored and only `<NoWarn>` or `.globalconfig` worked. All diagnostics are now reported in source, which also lets their code fixes apply.
+- **Projects that reference other AutoWire projects compile cleanly** (e.g. app → library, or tests → app):
+  - The generated `AddAutoWireServices()`, `MapAutoWireEndpoints()`, `OverrideService()` test helpers and `AutoWireDependencyGraph` are now `internal`, removing CS0121 ambiguous-call errors and CS0436 type conflicts. A custom `[assembly: AutoWireOptions(MethodName = "...")]` name stays `public`, so a library can still expose its registrations.
+  - `IAutoWireInterceptor` / `IAutoWireInvocation` stay public but are only generated when no referenced assembly already provides them, so every AutoWire project in a chain shares one definition instead of getting CS0436.
+  - Generated multi-type attribute constructors no longer need `using System.Linq`, fixing CS1061 in projects with implicit usings disabled.
+
+### Changed
+- *Behaviour change:* code outside a project can no longer call that project's default-named `AddAutoWireServices()`. Use `[ScanAssembly]`, give the project a custom `MethodName` (generated as `public`), or use `InternalsVisibleTo`.
+
+### CI
+- The NuGet publish job now fails with an actionable error when `NUGET_API_KEY` is missing or rejected (previously a missing key passed with only a warning) and pushes each package separately with `--skip-duplicate`, so it can be safely re-run.
+
 ## [1.27.0] — 2026-11-23
 
 ### Added
