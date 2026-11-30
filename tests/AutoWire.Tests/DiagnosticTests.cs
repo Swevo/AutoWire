@@ -1594,7 +1594,13 @@ public class DiagnosticTests
             assemblyName,
             [CSharpSyntaxTree.ParseText(source, path: assemblyName + ".cs")],
             references,
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable)
+                // Assembly-unification warnings the .NET SDK suppresses by default (NoWarn 1701;1702).
+                .WithSpecificDiagnosticOptions(new Dictionary<string, ReportDiagnostic>
+                {
+                    ["CS1701"] = ReportDiagnostic.Suppress,
+                    ["CS1702"] = ReportDiagnostic.Suppress,
+                }));
 
         var driver = CSharpGeneratorDriver
             .Create(new AutoWire.AutoWireGenerator())
