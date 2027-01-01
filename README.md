@@ -116,6 +116,10 @@ It understands Scrutor `Scan(...)`/`Decorate(...)`, Autofac `RegisterType`/`Regi
 
 Made by Justin Bannister, who also writes [other compile-time .NET libraries](https://swevo.github.io/) and consults on Polly v8 resilience, Azure architecture and clean .NET design: [solidqualitysolutions.com](https://www.solidqualitysolutions.com/) · [LinkedIn](https://www.linkedin.com/in/justbannister/).
 
+## Need help migrating?
+
+If your team is replacing reflection-based DI scanning or moving off libraries that have gone commercial (AutoMapper, MediatR, FluentAssertions), I offer fixed-price migrations and licence reviews: [solidqualitysolutions.com/library-licence-migrations](https://www.solidqualitysolutions.com/library-licence-migrations/).
+
 ## License
 
 MIT © Justin Bannister
